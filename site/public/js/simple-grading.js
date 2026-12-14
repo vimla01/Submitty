@@ -188,6 +188,29 @@ function padNumber(num) {
     return num.toString().padStart(2, '0');
 }
 
+// Saves for one student are chained so that only one request per student is in
+// flight at a time. Each save reads the whole graded gradeable, edits it and
+// writes it back, so requests running concurrently can overwrite each other: a
+// burst of clicks could persist an intermediate score while the page showed the
+// final one. The queue is keyed per student, so grading another student is
+// never held up by a slow save.
+const gradingSaveQueues = new Map();
+
+function queueGradingSave(g_id, user_id, sendRequest) {
+    const key = `${g_id}\u0000${user_id}`;
+    const pending = gradingSaveQueues.get(key) ?? Promise.resolve();
+    // sendRequest resolves through its done() callback, on success and failure
+    // alike, so one dropped save cannot stall every later save for the student.
+    const next = pending.then(() => new Promise((resolve) => sendRequest(resolve)));
+    gradingSaveQueues.set(key, next);
+    next.then(() => {
+        if (gradingSaveQueues.get(key) === next) {
+            gradingSaveQueues.delete(key);
+        }
+    });
+    return next;
+}
+
 function updateCheckpointCells(elems, scores, no_cookie) {
     // see if we're setting all of a row to one score
     let singleScore = null;
@@ -233,7 +256,7 @@ function updateCheckpointCells(elems, scores, no_cookie) {
         }
 
         if (set_new) {
-            const score = elems.data('score');
+            const score = elem.data('score');
             new_scores[elem.data('id')] = score;
 
             switch (score) {
@@ -253,7 +276,7 @@ function updateCheckpointCells(elems, scores, no_cookie) {
                     elem.css('background-color', 'var(--invisible) !important');
                     break;
             }
-            elem.data('unresolvedMessages', (elems.data('unresolvedMessages') ?? 0) + 1);
+            elem.data('unresolvedMessages', (elem.data('unresolvedMessages') ?? 0) + 1);
             elem.find('.fa-hourglass').css('visibility', 'visible');
 
             elem.find('.simple-grade-grader').text('');
@@ -282,25 +305,31 @@ function updateCheckpointCells(elems, scores, no_cookie) {
             elem.find('.fa-hourglass').css('visibility', 'hidden');
         });
     }
-    submitAJAX(
-        buildCourseUrl(['gradeable', g_id, 'grading']),
-        {
-            csrf_token: csrfToken,
-            user_id: user_id,
-            anon_id: parent.data('anon'),
-            old_scores: old_scores,
-            scores: new_scores,
-        },
-        (returned_data) => {
-            const returned_date = returned_data?.data?.date;
-            if (isNaN(new Date(returned_date).getTime())) {
-                console.log('Date not found in response:', returned_data);
+    queueGradingSave(g_id, user_id, (done) => {
+        submitAJAX(
+            buildCourseUrl(['gradeable', g_id, 'grading']),
+            {
+                csrf_token: csrfToken,
+                user_id: user_id,
+                anon_id: parent.data('anon'),
+                old_scores: old_scores,
+                scores: new_scores,
+            },
+            (returned_data) => {
+                const returned_date = returned_data?.data?.date;
+                if (isNaN(new Date(returned_date).getTime())) {
+                    console.log('Date not found in response:', returned_data);
+                    errorCheckbox();
+                }
+                updateVisibility();
+                done();
+            },
+            () => {
                 errorCheckbox();
-            }
-            updateVisibility();
-        },
-        errorCheckbox,
-    );
+                done();
+            },
+        );
+    });
 }
 
 function getCheckpointHistory(g_id) {
@@ -371,21 +400,24 @@ function setupCheckboxCells() {
                 elem.attr('data-origval', elem.val());
             }
         });
-        submitAJAX(
-            buildCourseUrl(['gradeable', row_el.data('gradeable'), 'grading']),
-            {
-                csrf_token: csrfToken,
-                user_id: row_el.data('user'),
-                anon_id: row_el.data('anon'),
-                old_scores: old_scores,
-                scores: scores,
-            },
-            () => {}, // Empty function for success callback, null causing error.
-            () => {
-                console.error('Failed to save data for gradeable:', row_el.data('gradeable'),
-                    'user:', row_el.data('user'));
-            },
-        );
+        queueGradingSave(row_el.data('gradeable'), row_el.data('user'), (done) => {
+            submitAJAX(
+                buildCourseUrl(['gradeable', row_el.data('gradeable'), 'grading']),
+                {
+                    csrf_token: csrfToken,
+                    user_id: row_el.data('user'),
+                    anon_id: row_el.data('anon'),
+                    old_scores: old_scores,
+                    scores: scores,
+                },
+                done, // Empty function for success callback, null causing error.
+                () => {
+                    console.error('Failed to save data for gradeable:', row_el.data('gradeable'),
+                        'user:', row_el.data('user'));
+                    done();
+                },
+            );
+        });
     });
 
     // Initialize based on cookies

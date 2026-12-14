@@ -317,6 +317,7 @@ class SimpleGraderController extends AbstractController {
 
         // Return ids and scores of updated components in success response so frontend can validate
         $return_data = [];
+        $checkpoint_messages = [];
         $elem = isset($_POST['elem']) ? (int) $_POST['elem'] : null;
         $total = 0;
         $value = null;
@@ -334,8 +335,12 @@ class SimpleGraderController extends AbstractController {
             $time = $this->core->getDateTimeNow();
 
             if ($gradeable->getType() === GradeableType::CHECKPOINTS) {
-                // Send websocket message for each checkpoint update
-                $this->sendSocketMessage([
+                // Queue a websocket message for each checkpoint update. These are
+                // sent once the save has succeeded: a later component can still
+                // fail this request, and a message sent before the write would
+                // tell every open grading page about a score that was never
+                // stored, leaving it to display a value a reload would undo.
+                $checkpoint_messages[] = [
                     'type' => 'update_checkpoint',
                     'g_id' => $gradeable_id,
                     'user' => $anon_id,
@@ -344,7 +349,7 @@ class SimpleGraderController extends AbstractController {
                     'value' => $data,
                     'is_text' => $component->isText(),
                     'date' => $removing ? "" : $time->format('Y-m-d H:i:s')
-                ]);
+                ];
             }
             elseif ($index === $elem) {
                 // Store the value of the updating component for the websocket message
@@ -383,6 +388,10 @@ class SimpleGraderController extends AbstractController {
         }
 
         $this->core->getQueries()->saveTaGradedGradeable($ta_graded_gradeable);
+
+        foreach ($checkpoint_messages as $msg) {
+            $this->sendSocketMessage($msg);
+        }
 
         $return_data['date'] = $this->core->getDateTimeNow()->format('Y-m-d H:i:s');
 

@@ -47,6 +47,32 @@ describe('Test cases revolving around simple grading lab', () => {
             cy.get('#settings-popup').should('have.attr', 'style', 'display: none;');
         });
     });
+
+    // Regression test for #13587. The checkpoint cycle is 0 -> 1 -> 0.5 -> 0, so
+    // any multiple of three clicks must leave a cell exactly where it started.
+    // Saves used to run concurrently and overwrite one another, so a burst of
+    // clicks could store an intermediate score even though the page showed the
+    // right one, which only became visible after a reload.
+    it('instructor should land back on the starting score after rapid clicking', () => {
+        cy.login('instructor');
+        cy.visit(['sample', 'gradeable', 'grading_lab', 'grading']);
+        verifyWebSocketStatus();
+
+        cy.get('#cell-1-0-0').invoke('attr', 'data-score').then((initialValue) => {
+            // Four full cycles: the report saw scores diverge from about four on.
+            for (let i = 0; i < 12; i++) {
+                cy.get('#cell-1-0-0').click();
+            }
+
+            // The hourglass clears once every queued save has been acknowledged.
+            cy.get('#cell-1-0-0').find('.fa-hourglass').should('not.be.visible');
+            cy.get('#cell-1-0-0').should('have.attr', 'data-score', initialValue);
+
+            // The score on the page is only correct if it was the one stored.
+            cy.reload();
+            cy.get('#cell-1-0-0').should('have.attr', 'data-score', initialValue);
+        });
+    });
 });
 
 describe('Test cases revolving around simple grading test', () => {
